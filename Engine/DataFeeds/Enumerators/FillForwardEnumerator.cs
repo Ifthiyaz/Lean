@@ -431,6 +431,16 @@ namespace QuantConnect.Lean.Engine.DataFeeds.Enumerators
                 var startTime = (UseStrictEndTime && item.Period > Time.OneHour) ? item.Start : RoundDown(item.Start, item.Period);
                 var potentialBarEndTime = startTime.ConvertToUtc(Exchange.TimeZone) + item.Period;
 
+                // when the clocks go back in the data time zone during a daily bar, the bar ends at 11pm of the same day.
+                // That end time rounds down to the start of the same bar, so we would emit it forever
+                var clocksWentBack = !UseStrictEndTime && item.Period > Time.OneHour
+                    && RoundDown(potentialBarEndTime.ConvertFromUtc(Exchange.TimeZone), item.Period) <= startTime;
+                if (clocksWentBack)
+                {
+                    // use the start of the next bar instead, for example the day lasts 25 hours, from midnight to midnight
+                    potentialBarEndTime = (startTime.ConvertTo(Exchange.TimeZone, _dataTimeZone) + item.Period).ConvertToUtc(_dataTimeZone);
+                }
+
                 // to avoid duality it's necessary to compare potentialBarEndTime with
                 // next.EndTime calculated as Time + resolution,
                 // and both should be based on the same TZ (for example UTC)
@@ -471,7 +481,9 @@ namespace QuantConnect.Lean.Engine.DataFeeds.Enumerators
                             var marketHours = Exchange.Hours.GetMarketHours(marketHoursDateTime);
                             expectedPeriod = marketHours.MarketDuration;
                         }
-                        fillForward.Time = (potentialBarEndTime - expectedPeriod).ConvertFromUtc(Exchange.TimeZone);
+                        fillForward.Time = clocksWentBack
+                            ? potentialBarEndTimeInExchangeTZ - expectedPeriod
+                            : (potentialBarEndTime - expectedPeriod).ConvertFromUtc(Exchange.TimeZone);
                         fillForward.EndTime = potentialBarEndTimeInExchangeTZ;
                         return true;
                     }

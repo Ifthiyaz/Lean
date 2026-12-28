@@ -1262,6 +1262,41 @@ namespace QuantConnect.Tests.Engine.DataFeeds.Enumerators
             fillForwardEnumerator.Dispose();
         }
 
+        // the clocks go back on Sunday 2024-11-03 in New York and Chicago, and on Sunday 2024-10-27 in London
+        [TestCase("America/New_York", "2024-11-01T00:00:00", "2024-11-06T00:00:00", 0)]
+        [TestCase("America/New_York", "2024-11-01T00:00:00", "2024-11-06T00:00:00", 1)]
+        [TestCase("America/Chicago", "2024-11-01T01:00:00", "2024-11-06T01:00:00", 0)]
+        [TestCase("America/Chicago", "2024-11-01T01:00:00", "2024-11-06T01:00:00", 1)]
+        [TestCase("Europe/London", "2024-10-25T19:00:00", "2024-10-30T20:00:00", 0)]
+        [TestCase("Europe/London", "2024-10-25T19:00:00", "2024-10-30T20:00:00", 1)]
+        public void FillsForwardDailyDataOverTheEndOfDaylightSavingTime(string dataTimeZoneId, string firstTime, string lastTime, int periodInDays)
+        {
+            var dataTimeZone = DateTimeZoneProviders.Tzdb[dataTimeZoneId];
+            var exchange = new SecurityExchange(SecurityExchangeHours.AlwaysOpen(TimeZones.NewYork));
+            var period = TimeSpan.FromDays(periodInDays);
+            var first = new TradeBar { Time = Parse.DateTime(firstTime), Value = 1, Period = period };
+            var last = new TradeBar { Time = Parse.DateTime(lastTime), Value = 2, Period = period };
+
+            using var fillForwardEnumerator = new FillForwardEnumerator(new List<BaseData> { first, last }.GetEnumerator(), exchange,
+                Ref.Create(Time.OneDay), true, first.Time, last.EndTime, Time.OneDay, dataTimeZone, false);
+
+            // one data point per day, at midnight in the data time zone
+            var firstMidnight = first.EndTime.ConvertTo(TimeZones.NewYork, dataTimeZone);
+            var expectedEndTimes = Enumerable.Range(0, 6)
+                .Select(day => firstMidnight.AddDays(day).ConvertTo(dataTimeZone, TimeZones.NewYork))
+                .ToList();
+
+            var data = new List<BaseData>();
+            // take one more than expected, so the test fails instead of never ending
+            while (data.Count <= expectedEndTimes.Count && fillForwardEnumerator.MoveNext())
+            {
+                data.Add(fillForwardEnumerator.Current);
+            }
+
+            CollectionAssert.AreEqual(expectedEndTimes, data.Select(x => x.EndTime).ToList());
+            CollectionAssert.AreEqual(new[] { false, true, true, true, true, false }, data.Select(x => x.IsFillForward).ToList());
+        }
+
         [Test]
         public void FillsForwardAfterMarketOpen_DataSecond_FillForwardMinute()
         {
